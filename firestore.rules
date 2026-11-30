@@ -1,0 +1,124 @@
+rules_version = '2';
+
+// D₹-Leo security rules. Everything not matched below is denied by default.
+// Money is stored as integer paise (₹1 = 100 paise).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function optStr(d, k, max) {
+      return !(k in d) || (d[k] is string && d[k].size() <= max);
+    }
+    function validPaise(v, min) {
+      return v is int && v >= min && v <= 100000000000;
+    }
+    function validMonthId(m) {
+      return m is string && m.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    // ---------- Profile ----------
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['fullName', 'nickname', 'gender', 'email',
+             'photoURL', 'employmentStatus', 'onboardingCompleted', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['email', 'onboardingCompleted', 'createdAt'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.onboardingCompleted == false
+        && request.resource.data.createdAt == request.time
+        && optStr(request.resource.data, 'fullName', 80)
+        && optStr(request.resource.data, 'nickname', 40)
+        && optStr(request.resource.data, 'photoURL', 500);
+
+      // email and createdAt can never change after creation.
+      allow update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['fullName', 'nickname', 'gender', 'email',
+             'photoURL', 'employmentStatus', 'onboardingCompleted', 'createdAt', 'updatedAt'])
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.onboardingCompleted is bool
+        && optStr(request.resource.data, 'fullName', 80)
+        && optStr(request.resource.data, 'nickname', 40)
+        && optStr(request.resource.data, 'gender', 20)
+        && optStr(request.resource.data, 'photoURL', 500)
+        && (!('employmentStatus' in request.resource.data)
+            || request.resource.data.employmentStatus in ['student', 'employed', 'self-employed', 'other']);
+
+      // Owner delete is needed for account deletion (Phase 9).
+      allow delete: if isOwner(uid);
+
+      // ---------- Monthly salary history (one document per month: YYYY-MM) ----------
+      // A saved month can never be edited. Revisions are written to a later month.
+      match /salaryHistory/{monthId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && validMonthId(monthId)
+          && request.resource.data.keys().hasOnly(['baseSalary', 'incentiveEnabled', 'applicableMonth', 'createdAt'])
+          && request.resource.data.keys().hasAll(['baseSalary', 'incentiveEnabled', 'applicableMonth', 'createdAt'])
+          && validPaise(request.resource.data.baseSalary, 0)
+          && request.resource.data.incentiveEnabled is bool
+          && request.resource.data.applicableMonth == monthId
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(uid); // only used when deleting the whole account
+      }
+
+      // ---------- Incentives (separate from base salary) ----------
+      match /incentives/{incentiveId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['amount', 'description', 'timestamp', 'applicableMonth'])
+          && request.resource.data.keys().hasAll(['amount', 'timestamp', 'applicableMonth'])
+          && validPaise(request.resource.data.amount, 1)
+          && optStr(request.resource.data, 'description', 100)
+          && validMonthId(request.resource.data.applicableMonth)
+          && request.resource.data.timestamp == request.time;
+        allow update: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['amount', 'description', 'timestamp', 'applicableMonth'])
+          && validPaise(request.resource.data.amount, 1)
+          && optStr(request.resource.data, 'description', 100)
+          && validMonthId(request.resource.data.applicableMonth)
+          && request.resource.data.timestamp == resource.data.timestamp;
+        allow delete: if isOwner(uid);
+      }
+
+      // ---------- Expenses ----------
+      match /expenses/{expenseId} {
+        function validExpense(d) {
+          return d.keys().hasOnly(['reason', 'amount', 'category', 'timestamp', 'date', 'month', 'year'])
+            && d.keys().hasAll(['reason', 'amount', 'timestamp', 'date', 'month', 'year'])
+            && d.reason is string && d.reason.size() >= 1 && d.reason.size() <= 120
+            && validPaise(d.amount, 1)
+            && optStr(d, 'category', 40)
+            && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+            && d.month is int && d.month >= 1 && d.month <= 12
+            && d.year is int && d.year >= 2000 && d.year <= 2100;
+        }
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && validExpense(request.resource.data)
+          && request.resource.data.timestamp == request.time;
+        allow update: if isOwner(uid)
+          && validExpense(request.resource.data)
+          && request.resource.data.timestamp == resource.data.timestamp;
+        allow delete: if isOwner(uid);
+      }
+
+      // ---------- Settings (single document: preferences) ----------
+      match /settings/{docId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && docId == 'preferences'
+          && request.resource.data.keys().hasOnly(['currency', 'theme', 'notificationsEnabled', 'reminderTimes', 'timezone'])
+          && optStr(request.resource.data, 'currency', 8)
+          && (!('theme' in request.resource.data) || request.resource.data.theme in ['light', 'dark'])
+          && (!('notificationsEnabled' in request.resource.data) || request.resource.data.notificationsEnabled is bool)
+          && (!('reminderTimes' in request.resource.data) || request.resource.data.reminderTimes is list)
+          && optStr(request.resource.data, 'timezone', 40);
+      }
+    }
+  }
+}

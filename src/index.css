@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { --rule: #DCE3DE; }
+.dark { --rule: #1F3350; }
+
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+  body {
+    @apply bg-paper font-body text-ink antialiased;
+    min-height: 100dvh;
+  }
+  .dark body { @apply bg-ink text-paper; }
+  :focus-visible { outline: 3px solid #34D399; outline-offset: 3px; border-radius: 8px; }
+}
+
+@layer components {
+  /* Ruled passbook paper: one line every 48px, rows are 48px tall. */
+  .ledger {
+    background-image: repeating-linear-gradient(to bottom, transparent 0 47px, var(--rule) 47px 48px);
+  }
+}
